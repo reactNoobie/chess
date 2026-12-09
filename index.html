@@ -1,0 +1,554 @@
+html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>P2P Arena Chess — Serverless Multiplayer</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <!-- Chess.js 0.10.3 for complete FIDE rule validation -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+
+  <style>
+    :root {
+      --light-sq: #ebecd0;
+      --dark-sq: #739552;
+      --highlight-last: rgba(245, 246, 130, 0.55);
+      --highlight-select: rgba(20, 85, 30, 0.45);
+    }
+
+    /* Board Themes */
+    body.theme-emerald {
+      --light-sq: #ebecd0;
+      --dark-sq: #739552;
+      --highlight-last: rgba(245, 246, 130, 0.58);
+      --highlight-select: rgba(255, 235, 59, 0.5);
+    }
+    body.theme-wood {
+      --light-sq: #f0d9b5;
+      --dark-sq: #b58863;
+      --highlight-last: rgba(205, 210, 106, 0.62);
+      --highlight-select: rgba(130, 151, 105, 0.65);
+    }
+    body.theme-slate {
+      --light-sq: #cbd5e1;
+      --dark-sq: #475569;
+      --highlight-last: rgba(56, 189, 248, 0.45);
+      --highlight-select: rgba(14, 165, 233, 0.55);
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #0f172a;
+      color: #f8fafc;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .font-mono-clock {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Chessboard Grid */
+    .chess-board {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      grid-template-rows: repeat(8, 1fr);
+      aspect-ratio: 1 / 1;
+      width: 100%;
+      max-width: min(88vw, 560px);
+      border-radius: 0.75rem;
+      overflow: hidden;
+      box-shadow: 0 20px 45px -10px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+
+    @media (min-width: 1024px) {
+      .chess-board {
+        max-width: min(74vh, 600px);
+      }
+    }
+
+    .square {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 0.12s ease;
+    }
+
+    .square.light {
+      background-color: var(--light-sq);
+      color: var(--dark-sq);
+    }
+
+    .square.dark {
+      background-color: var(--dark-sq);
+      color: var(--light-sq);
+    }
+
+    .square.last-move::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-color: var(--highlight-last);
+      pointer-events: none;
+    }
+
+    .square.selected::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-color: var(--highlight-select);
+      pointer-events: none;
+    }
+
+    .square.in-check {
+      background: radial-gradient(circle, rgba(239, 68, 68, 0.95) 0%, rgba(185, 28, 28, 0.75) 55%, transparent 80%), var(--dark-sq) !important;
+    }
+
+    /* Legal Move Hints */
+    .hint-dot {
+      position: absolute;
+      width: 30%;
+      height: 30%;
+      border-radius: 9999px;
+      background-color: rgba(15, 23, 42, 0.28);
+      pointer-events: none;
+      z-index: 15;
+    }
+
+    .hint-ring {
+      position: absolute;
+      width: 84%;
+      height: 84%;
+      border-radius: 9999px;
+      border: 5px solid rgba(15, 23, 42, 0.28);
+      pointer-events: none;
+      z-index: 15;
+    }
+
+    /* Piece SVG Wrapper */
+    .piece-svg {
+      width: 84%;
+      height: 84%;
+      z-index: 10;
+      pointer-events: none;
+      filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.35));
+      transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    .square:hover .piece-svg {
+      transform: translateY(-2px) scale(1.03);
+    }
+
+    /* Coordinate labels */
+    .coord-rank {
+      position: absolute;
+      top: 2px;
+      left: 4px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      line-height: 1;
+      opacity: 0.85;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    .coord-file {
+      position: absolute;
+      bottom: 2px;
+      right: 4px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      line-height: 1;
+      opacity: 0.85;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    /* Custom Scrollbar for Move History */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+      border-radius: 8px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.5);
+      border-radius: 8px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.7);
+    }
+  </style>
+</head>
+<body class="theme-emerald min-h-screen flex flex-col justify-between">
+
+  <!-- Top Navigation Bar -->
+  <header class="w-full border-b border-slate-800/80 bg-slate-900/90 backdrop-blur-md sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Brand -->
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 22H5v-2h14v2M17.16 8.26A8.96 8.96 0 0 0 18 5c0-1.1-.9-2-2-2h-1V2h-2v1h-2V2H9v1H8c-1.1 0-2 .9-2 2 0 1.17.31 2.27.84 3.26C5.69 9.57 5 11.21 5 13c0 2.76 1.61 5.15 3.95 6.27L8.5 20h7l-.45-.73C17.39 18.15 19 15.76 19 13c0-1.79-.69-3.43-1.84-4.74Z"/>
+          </svg>
+        </div>
+        <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-white leading-none">
+          Arena <span class="text-emerald-400">Chess</span>
+        </h1>
+      </div>
+
+      <!-- Status Pill & Controls -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <!-- Connection / Mode Status Badge -->
+        <div id="statusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200">
+          <span id="statusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="statusText">In Lobby</span>
+        </div>
+
+        <!-- Sound Toggle -->
+        <button id="soundToggleBtn" title="Toggle Sound Effects" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition">
+          <svg id="soundOnIcon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/>
+          </svg>
+          <svg id="soundOffIcon" class="w-4 h-4 hidden text-rose-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
+          </svg>
+        </button>
+
+        <!-- Theme Selector -->
+        <select id="themeSelect" title="Board Theme" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 focus:outline-none cursor-pointer">
+          <option value="emerald">Emerald</option>
+          <option value="wood">Classic Wood</option>
+          <option value="slate">Midnight Slate</option>
+        </select>
+
+        <!-- Open Lobby / New Game Button -->
+        <button id="openLobbyBtn" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-emerald-950/50 transition">
+          New / Lobby
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Game Arena -->
+  <main class="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6 flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6">
+
+    <!-- Left / Center Column: Top Player Bar + Chessboard + Bottom Player Bar -->
+    <div class="w-full max-w-[min(88vw,560px)] lg:max-w-[min(74vh,600px)] flex flex-col gap-2.5">
+
+      <!-- Top Player Card (Opponent / Black by default) -->
+      <div id="topPlayerCard" class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-slate-800/80 border border-slate-700/70 shadow-sm">
+        <div class="flex items-center gap-3 min-w-0">
+          <div id="topAvatar" class="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center font-bold text-sm text-slate-200 shrink-0">
+            ♚
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span id="topPlayerName" class="text-sm font-bold text-white truncate">Black</span>
+              <span id="topTurnBadge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Turn</span>
+            </div>
+            <!-- Captured Pieces & Material Advantage -->
+            <div class="flex items-center gap-1.5 mt-0.5 min-h-[18px]">
+              <div id="topCaptured" class="flex items-center -space-x-1"></div>
+              <span id="topAdvantage" class="text-xs font-bold text-emerald-400"></span>
+            </div>
+          </div>
+        </div>
+        <!-- Clock -->
+        <div id="topClock" class="font-mono-clock text-base sm:text-lg font-bold px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700/80 text-slate-400">
+          --:--
+        </div>
+      </div>
+
+      <!-- Interactive 8x8 Chessboard -->
+      <div class="relative w-full flex justify-center">
+        <div id="chessBoard" class="chess-board"></div>
+
+        <!-- Inline Toast Banner for Game Messages -->
+        <div id="toastBanner" class="pointer-events-none opacity-0 transition-all duration-300 absolute top-3 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-full bg-slate-900/95 border border-slate-700 text-xs sm:text-sm font-semibold text-white shadow-xl whitespace-nowrap">
+          Message
+        </div>
+      </div>
+
+      <!-- Bottom Player Card (You / White by default) -->
+      <div id="bottomPlayerCard" class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-slate-800/80 border border-slate-700/70 shadow-sm">
+        <div class="flex items-center gap-3 min-w-0">
+          <div id="bottomAvatar" class="w-9 h-9 rounded-xl bg-slate-100 border border-slate-300 flex items-center justify-center font-bold text-sm text-slate-900 shrink-0">
+            ♔
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span id="bottomPlayerName" class="text-sm font-bold text-white truncate">White (You)</span>
+              <span id="bottomTurnBadge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Your Turn</span>
+            </div>
+            <!-- Captured Pieces & Material Advantage -->
+            <div class="flex items-center gap-1.5 mt-0.5 min-h-[18px]">
+              <div id="bottomCaptured" class="flex items-center -space-x-1"></div>
+              <span id="bottomAdvantage" class="text-xs font-bold text-emerald-400"></span>
+            </div>
+          </div>
+        </div>
+        <!-- Clock -->
+        <div id="bottomClock" class="font-mono-clock text-base sm:text-lg font-bold px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700/80 text-white">
+          --:--
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Room Share Card, Move History & Match Actions -->
+    <aside class="w-full max-w-[min(88vw,560px)] lg:w-80 xl:w-96 flex flex-col gap-4">
+
+      <!-- Active Online Room Card (Shown during online sessions) -->
+      <div id="roomInfoCard" class="hidden rounded-2xl bg-slate-800/90 border border-emerald-500/30 p-4 shadow-lg">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-emerald-400">Online Room</span>
+          <span id="peerRoleLabel" class="text-xs font-semibold px-2 py-0.5 rounded-md bg-slate-900 text-slate-300">Host (White)</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 font-mono-clock text-sm font-bold text-white tracking-wider truncate" id="displayRoomCode">
+            ------
+          </div>
+          <button id="copyInviteBtn" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shrink-0 flex items-center gap-1.5">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+            </svg>
+            <span id="copyInviteText">Copy Link</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Move History Panel -->
+      <div class="rounded-2xl bg-slate-800/80 border border-slate-700/70 flex flex-col overflow-hidden shadow-md">
+        <div class="px-4 py-3 border-b border-slate-700/70 flex items-center justify-between bg-slate-900/40">
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">Move History</h2>
+            <span id="moveCountBadge" class="px-2 py-0.5 rounded-full bg-slate-700 text-[11px] font-semibold text-slate-300">0</span>
+          </div>
+          <button id="flipBoardBtn" title="Flip Board Orientation" class="px-2.5 py-1 rounded-lg bg-slate-700/70 hover:bg-slate-600 text-xs font-medium text-slate-200 flex items-center gap-1 transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>
+            </svg>
+            Flip
+          </button>
+        </div>
+
+        <div id="moveHistoryList" class="h-48 sm:h-64 overflow-y-auto p-2 space-y-1 text-xs font-mono-clock">
+          <div class="h-full flex items-center justify-center text-slate-500 font-sans text-xs">
+            No moves yet. White to start!
+          </div>
+        </div>
+
+        <!-- Incoming Draw Offer Banner -->
+        <div id="drawOfferBanner" class="hidden px-4 py-3 bg-amber-500/15 border-t border-amber-500/30 flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-amber-200">Opponent offered a draw</span>
+          <div class="flex items-center gap-1.5">
+            <button id="acceptDrawBtn" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition">Accept</button>
+            <button id="declineDrawBtn" class="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold transition">Decline</button>
+          </div>
+        </div>
+
+        <!-- Match Action Buttons -->
+        <div class="p-3 bg-slate-900/50 border-t border-slate-700/70 grid grid-cols-2 gap-2">
+          <button id="offerDrawBtn" class="px-3 py-2 rounded-xl bg-slate-700/80 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold text-slate-200 transition flex items-center justify-center gap-1.5">
+            <span>½</span> Offer Draw
+          </button>
+          <button id="resignBtn" class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold text-rose-300 transition flex items-center justify-center gap-1.5">
+            <span>⚑</span> Resign
+          </button>
+          <button id="rematchBtn" class="col-span-2 hidden px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-lg shadow-emerald-950/40 transition">
+            Request Rematch
+          </button>
+        </div>
+      </div>
+
+    </aside>
+  </main>
+
+  <!-- LOBBY & GAME SETUP MODAL -->
+  <div id="lobbyModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+    <div class="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden">
+      <!-- Modal Header -->
+      <div class="px-6 pt-6 pb-4 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-xl font-extrabold text-white">New Match</h2>
+        <button id="closeLobbyBtn" class="hidden p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition">
+          ✕
+        </button>
+      </div>
+
+      <!-- Mode Tabs -->
+      <div class="px-6 pt-4">
+        <div class="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-950 border border-slate-800">
+          <button data-tab="online" class="lobby-tab py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white shadow transition">
+            🌐 Online
+          </button>
+          <button data-tab="bot" class="lobby-tab py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition">
+            🤖 vs Bot
+          </button>
+          <button data-tab="local" class="lobby-tab py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition">
+            👥 Pass & Play
+          </button>
+        </div>
+      </div>
+
+      <!-- Shared Time Control Selector -->
+      <div class="px-6 pt-4">
+        <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Time Control</label>
+        <div class="grid grid-cols-3 gap-2">
+          <button data-time="unlimited" class="time-btn py-2 px-2 rounded-xl border border-emerald-500 bg-emerald-500/15 text-emerald-300 text-xs font-bold transition">
+            ∞ Unlimited
+          </button>
+          <button data-time="blitz" class="time-btn py-2 px-2 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 hover:border-slate-600 text-xs font-bold transition">
+            ⚡ Blitz 3+2
+          </button>
+          <button data-time="rapid" class="time-btn py-2 px-2 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 hover:border-slate-600 text-xs font-bold transition">
+            ⏱ Rapid 10+0
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: ONLINE MULTIPLAYER -->
+      <div id="tab-online" class="p-6 space-y-4">
+        <!-- Create Room Section -->
+        <div class="p-4 rounded-2xl bg-slate-800/60 border border-slate-700/70 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-white">Create Room</span>
+            <select id="hostColorSelect" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200">
+              <option value="w">White ♔</option>
+              <option value="b">Black ♚</option>
+              <option value="random">Random 🎲</option>
+            </select>
+          </div>
+          <button id="createRoomBtn" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold shadow-lg shadow-emerald-950/50 transition flex items-center justify-center gap-2">
+            <span id="createRoomBtnText">Create Room</span>
+          </button>
+        </div>
+
+        <div class="relative flex py-1 items-center">
+          <div class="flex-grow border-t border-slate-800"></div>
+          <span class="flex-shrink mx-3 text-[11px] font-bold uppercase text-slate-500">Or Join</span>
+          <div class="flex-grow border-t border-slate-800"></div>
+        </div>
+
+        <!-- Join Room Section -->
+        <div class="space-y-2">
+          <div class="flex gap-2">
+            <input id="joinCodeInput" type="text" maxlength="10" placeholder="Room Code" class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono-clock uppercase text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+            <button id="joinRoomBtn" class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-sm font-bold transition shrink-0">
+              Join
+            </button>
+          </div>
+          <p id="lobbyErrorMsg" class="hidden text-xs text-rose-400 font-medium"></p>
+        </div>
+      </div>
+
+      <!-- TAB 2: VS BOT (AI) -->
+      <div id="tab-bot" class="hidden p-6 space-y-4">
+        <div class="space-y-3">
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Difficulty</label>
+            <div class="grid grid-cols-3 gap-2">
+              <button data-diff="1" class="diff-btn py-2 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 text-xs font-bold">Casual</button>
+              <button data-diff="2" class="diff-btn py-2 rounded-xl border border-emerald-500 bg-emerald-500/15 text-emerald-300 text-xs font-bold">Club</button>
+              <button data-diff="3" class="diff-btn py-2 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 text-xs font-bold">Tactical</button>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Your Color</label>
+            <select id="botPlayerColor" class="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-semibold text-white">
+              <option value="w">White ♔</option>
+              <option value="b">Black ♚</option>
+            </select>
+          </div>
+        </div>
+
+        <button id="startBotBtn" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-lg transition">
+          Start vs Bot
+        </button>
+      </div>
+
+      <!-- TAB 3: LOCAL PASS & PLAY -->
+      <div id="tab-local" class="hidden p-6 space-y-4">
+        <label class="flex items-center gap-2.5 p-3 rounded-xl bg-slate-800/60 border border-slate-700 cursor-pointer">
+          <input id="localAutoFlip" type="checkbox" class="w-4 h-4 rounded accent-emerald-500" />
+          <span class="text-xs font-semibold text-slate-200">Auto-flip board on every turn</span>
+        </label>
+        <button id="startLocalBtn" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-lg transition">
+          Start Local Game
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAWN PROMOTION PICKER MODAL -->
+  <div id="promotionModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+    <div class="rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl max-w-xs w-full text-center">
+      <h3 class="text-sm font-bold text-white mb-3">Promote Pawn To</h3>
+      <div id="promotionChoices" class="grid grid-cols-4 gap-2">
+        <!-- Populated dynamically with White or Black SVGs -->
+      </div>
+    </div>
+  </div>
+
+  <!-- GAME OVER SUMMARY MODAL -->
+  <div id="gameOverModal" class="hidden fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+    <div class="rounded-3xl bg-slate-900 border border-slate-700 p-6 shadow-2xl max-w-sm w-full text-center space-y-4">
+      <div id="gameOverIcon" class="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-3xl">
+        🏆
+      </div>
+      <div>
+        <h3 id="gameOverTitle" class="text-xl font-extrabold text-white">Checkmate!</h3>
+        <p id="gameOverReason" class="text-sm text-slate-300 mt-1">White wins by checkmate</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 pt-2">
+        <button id="modalRematchBtn" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold transition">
+          Rematch
+        </button>
+        <button id="modalReviewBtn" class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs sm:text-sm font-bold transition">
+          Inspect Board
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      set,
+      get,
+      update,
+      onValue,
+      onDisconnect,
+      serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
+
+    /**
+     * FIREBASE REALTIME DATABASE CONFIGURATION
+     * Paste your Firebase config values below before uploading to GitHub Pages.
+     */
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSyAtM-R0UgBK5BV55N92lOv8D6R78VtMGlc",
+      authDomain: "chess-6fd25.firebaseapp.com",
+      databaseURL: "https://chess-6fd25-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "chess-6fd25",
+      storageBucket: "chess-6fd25.firebasestorage.app",
+      messagingSenderId: "905636981257",
+      appId: "1:905636981257:web:3a35a96806655ba46626d8",
+      measurementId: "G-75LFYFXMYJ"
+    };
+
+    let fbApp = null;
+    let fbDb = null;
+// ... existing code ... -->
