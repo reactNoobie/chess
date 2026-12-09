@@ -196,7 +196,8 @@
     }
 
     .status-dot.online { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
-    .status-dot.offline { background: var(--danger); }
+    .status-dot.checking { background: var(--warning); animation: pulseClock 1s infinite; }
+    .status-dot.offline { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
 
     .captured-row {
       display: flex;
@@ -250,7 +251,7 @@
 
     @keyframes pulseClock {
       0%, 100% { opacity: 1; }
-      50% { opacity: 0.78; }
+      50% { opacity: 0.55; }
     }
 
     .board-wrapper {
@@ -501,6 +502,65 @@
       gap: 12px;
     }
 
+    /* Server Status Bar */
+    .server-status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 0.78rem;
+    }
+
+    .server-status-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .server-status-text {
+      color: var(--text-secondary);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .server-status-text.ok { color: var(--accent); }
+    .server-status-text.err { color: #fca5a5; }
+    .server-status-text.warn { color: var(--warning); }
+
+    .retry-link {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .retry-link:hover {
+      background: var(--bg-hover);
+    }
+
+    .error-alert {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 0.78rem;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
     .field-group {
       display: flex;
       flex-direction: column;
@@ -639,6 +699,7 @@
       border-top-color: var(--accent);
       border-radius: 50%;
       animation: spin 0.75s linear infinite;
+      flex-shrink: 0;
     }
 
     @keyframes spin {
@@ -798,6 +859,17 @@
 
       <!-- ONLINE MULTIPLAYER PANEL -->
       <div class="section-card" id="panelOnline">
+        <!-- LIVE SERVER STATUS INDICATOR -->
+        <div class="server-status-bar">
+          <div class="server-status-left">
+            <span class="status-dot checking" id="serverDot"></span>
+            <span class="server-status-text warn" id="serverStatusText">Checking server...</span>
+          </div>
+          <button class="retry-link" id="btnPingServer" title="Re-check server connection">↻ Check</button>
+        </div>
+
+        <div class="error-alert hidden" id="serverErrorBox"></div>
+
         <div class="field-group">
           <label class="field-label">Your Display Name</label>
           <input type="text" id="playerNameInput" maxlength="18" placeholder="Enter your name" />
@@ -913,33 +985,52 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-    import {
-      getDatabase,
-      ref,
-      set,
-      get,
-      update,
-      onValue,
-      off,
-      onDisconnect,
-      serverTimestamp
-    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+  <script>
+    // =========================================================================
+    // FIREBASE REALTIME DATABASE REST ENDPOINT (HTTPS — NO WEBSOCKET HANGS)
+    // =========================================================================
+    const RTDB_BASE_URL = "https://chess-3daf4-default-rtdb.asia-southeast1.firebasedatabase.app";
 
-    const FIREBASE_CONFIG = {
-      apiKey: "AIzaSyAxpCtoDKqjk3gRNhxIgbpnU9Chhlvenaw",
-      authDomain: "chess-3daf4.firebaseapp.com",
-      databaseURL: "https://chess-3daf4-default-rtdb.asia-southeast1.firebasedatabase.app",
-      projectId: "chess-3daf4",
-      storageBucket: "chess-3daf4.firebasestorage.app",
-      messagingSenderId: "680234101945",
-      appId: "1:680234101945:web:ba09ef184a6a4978d23f68",
-      measurementId: "G-L86283ZM0R"
-    };
+    async function rtdbFetch(path, options = {}, timeoutMs = 6000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const url = `${RTDB_BASE_URL}/${path}.json`;
 
-    const fbApp = initializeApp(FIREBASE_CONFIG);
-    const rtdb = getDatabase(fbApp, FIREBASE_CONFIG.databaseURL);
+      try {
+        const res = await fetch(url, {
+          ...options,
+          headers: {
+            "Content-Type": "application/json",
+            ...(options.headers || {})
+          },
+          signal: controller.signal
+        });
+
+        clearTimeout(timer);
+
+        if (!res.ok) {
+          let detail = "";
+          try {
+            const errJson = await res.json();
+            detail = errJson && errJson.error ? errJson.error : res.statusText;
+          } catch {
+            detail = res.statusText;
+          }
+          if (res.status === 401 || res.status === 403) {
+            throw new Error(`Permission denied (${res.status}): ${detail}`);
+          }
+          throw new Error(`HTTP ${res.status}: ${detail}`);
+        }
+
+        return await res.json();
+      } catch (err) {
+        clearTimeout(timer);
+        if (err.name === "AbortError") {
+          throw new Error("Request timed out after 6s — check internet or firewall.");
+        }
+        throw err;
+      }
+    }
 
     // =========================================================================
     // CRISP STAUNTON SVG PIECES
@@ -1047,7 +1138,8 @@
       lastTick: null,
       roomCode: null,
       isHost: false,
-      roomRef: null,
+      pollTimer: null,
+      isPolling: false,
       lastAppliedVersion: 0,
       botLevel: 2
     };
@@ -1060,6 +1152,50 @@
       el.classList.add('show');
       clearTimeout(el._timer);
       el._timer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    function setServerStatus(status, label, errorDetail = '') {
+      const dot = $('serverDot');
+      const txt = $('serverStatusText');
+      const errBox = $('serverErrorBox');
+
+      dot.className = 'status-dot';
+      txt.className = 'server-status-text';
+
+      if (status === 'online') {
+        dot.classList.add('online');
+        txt.classList.add('ok');
+      } else if (status === 'offline') {
+        dot.classList.add('offline');
+        txt.classList.add('err');
+      } else {
+        dot.classList.add('checking');
+        txt.classList.add('warn');
+      }
+
+      txt.textContent = label;
+
+      if (errorDetail) {
+        errBox.textContent = errorDetail;
+        errBox.classList.remove('hidden');
+      } else {
+        errBox.textContent = '';
+        errBox.classList.add('hidden');
+      }
+    }
+
+    async function checkServerHealth() {
+      setServerStatus('checking', 'Checking server...');
+      const start = performance.now();
+      try {
+        await rtdbFetch('chess_rooms/_ping', { method: 'GET' }, 5000);
+        const ms = Math.round(performance.now() - start);
+        setServerStatus('online', `Server Online (${ms} ms)`);
+        return true;
+      } catch (err) {
+        setServerStatus('offline', 'Server Unreachable', err.message);
+        return false;
+      }
     }
 
     function generateRoomCode() {
@@ -1370,11 +1506,14 @@
         if (state.clocks[turn] <= 0) {
           const winner = turn === 'w' ? 'Black' : 'White';
           triggerGameOver(`${winner} Wins!`, 'Victory on time', turn === 'w' ? 'b' : 'w');
-          if (state.mode === 'online' && state.roomRef) {
-            update(state.roomRef, {
-              status: 'finished',
-              resultTitle: `${winner} Wins!`,
-              resultReason: 'Victory on time'
+          if (state.mode === 'online' && state.roomCode) {
+            rtdbFetch(`chess_rooms/${state.roomCode}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                status: 'finished',
+                resultTitle: `${winner} Wins!`,
+                resultReason: 'Victory on time'
+              })
             }).catch(() => {});
           }
         }
@@ -1555,13 +1694,14 @@
     }
 
     // =========================================================================
-    // FIREBASE REALTIME DATABASE MULTIPLAYER SYNC
+    // ONLINE MULTIPLAYER VIA FIREBASE REST API & LIVE POLLING
     // =========================================================================
-    function cleanupRoomListener() {
-      if (state.roomRef) {
-        off(state.roomRef);
-        state.roomRef = null;
+    function cleanupRoomPolling() {
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
       }
+      state.isPolling = false;
       state.roomCode = null;
       state.isHost = false;
       state.opponentOnline = false;
@@ -1571,20 +1711,14 @@
       $('drawOfferBanner').classList.remove('open');
     }
 
-    function withTimeout(promise, ms = 9000) {
-      return Promise.race([
-        promise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), ms))
-      ]);
-    }
-
     async function createOnlineRoom() {
       const btn = $('btnCreateRoom');
       btn.disabled = true;
-      btn.textContent = 'Creating...';
+      btn.textContent = 'Creating Room...';
+      setServerStatus('checking', 'Creating room...');
 
       try {
-        cleanupRoomListener();
+        cleanupRoomPolling();
         const code = generateRoomCode();
         const sidePref = $('sideSelect').value;
         const hostColor = sidePref === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : sidePref;
@@ -1593,7 +1727,6 @@
 
         resetBoardState(timeSec, hostColor);
 
-        const roomRef = ref(rtdb, `chess_rooms/${code}`);
         const roomData = {
           code,
           status: 'waiting',
@@ -1609,27 +1742,29 @@
           drawOfferFrom: '',
           resultTitle: '',
           resultReason: '',
-          updatedAt: serverTimestamp()
+          updatedAt: Date.now()
         };
 
-        await withTimeout(set(roomRef, roomData));
+        const t0 = performance.now();
+        await rtdbFetch(`chess_rooms/${code}`, {
+          method: 'PUT',
+          body: JSON.stringify(roomData)
+        }, 6000);
+        const ms = Math.round(performance.now() - t0);
 
-        onDisconnect(ref(rtdb, `chess_rooms/${code}/status`)).set('abandoned').catch(() => {});
-
+        setServerStatus('online', `Server Online (${ms} ms)`);
         state.roomCode = code;
-        state.roomRef = roomRef;
         state.isHost = true;
         state.lastAppliedVersion = 1;
 
         window.location.hash = `room=${code}`;
         enterActiveRoomUI(code, 'Waiting for friend to join...');
-        subscribeToRoom(roomRef);
+        startRoomPolling(code);
         showToast(`Room ${code} created!`);
       } catch (err) {
-        console.error(err);
-        showToast(err.message === 'TIMEOUT'
-          ? 'Connection timed out — check network'
-          : `Could not create room: ${err.message}`);
+        console.error('Create room error:', err);
+        setServerStatus('offline', 'Room Creation Failed', err.message);
+        showToast('Failed to create room — see error box');
       } finally {
         btn.disabled = false;
         btn.textContent = '+ Create Room';
@@ -1645,19 +1780,22 @@
 
       const btn = $('btnJoinRoom');
       btn.disabled = true;
+      btn.textContent = '...';
+      setServerStatus('checking', `Joining ${code}...`);
 
       try {
-        cleanupRoomListener();
-        const roomRef = ref(rtdb, `chess_rooms/${code}`);
-        const snap = await withTimeout(get(roomRef));
+        cleanupRoomPolling();
+        const t0 = performance.now();
+        const data = await rtdbFetch(`chess_rooms/${code}`, { method: 'GET' }, 6000);
 
-        if (!snap.exists()) {
+        if (!data) {
+          setServerStatus('online', 'Server Online', `Room "${code}" does not exist.`);
           showToast('Room not found');
           return;
         }
 
-        const data = snap.val();
         if (data.status !== 'waiting' && data.guestName !== state.myName) {
+          setServerStatus('online', 'Server Online', `Room "${code}" already has 2 players.`);
           showToast('Room is already full');
           return;
         }
@@ -1669,34 +1807,38 @@
           state.chess.load(data.fen);
         }
 
+        const nextVer = (data.version || 1) + 1;
         state.roomCode = code;
-        state.roomRef = roomRef;
         state.isHost = false;
         state.opponentName = data.hostName || 'Host';
         state.opponentOnline = true;
-        state.lastAppliedVersion = (data.version || 1) + 1;
+        state.lastAppliedVersion = nextVer;
 
-        await withTimeout(update(roomRef, {
-          status: 'playing',
-          guestName: state.myName,
-          version: state.lastAppliedVersion,
-          updatedAt: serverTimestamp()
-        }));
+        await rtdbFetch(`chess_rooms/${code}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'playing',
+            guestName: state.myName,
+            version: nextVer,
+            updatedAt: Date.now()
+          })
+        }, 6000);
 
-        onDisconnect(ref(rtdb, `chess_rooms/${code}/status`)).set('abandoned').catch(() => {});
+        const ms = Math.round(performance.now() - t0);
+        setServerStatus('online', `Server Online (${ms} ms)`);
 
         window.location.hash = `room=${code}`;
         enterActiveRoomUI(code, `Playing against ${state.opponentName}`);
-        subscribeToRoom(roomRef);
+        startRoomPolling(code);
         renderBoard();
         showToast(`Joined ${state.opponentName}'s room!`);
       } catch (err) {
-        console.error(err);
-        showToast(err.message === 'TIMEOUT'
-          ? 'Connection timed out — check network'
-          : `Join failed: ${err.message}`);
+        console.error('Join room error:', err);
+        setServerStatus('offline', 'Join Failed', err.message);
+        showToast('Could not join room');
       } finally {
         btn.disabled = false;
+        btn.textContent = 'Join';
       }
     }
 
@@ -1709,64 +1851,77 @@
         : `<span class="spinner"></span><span>${statusMsg}</span>`;
     }
 
-    function subscribeToRoom(roomRef) {
-      onValue(roomRef, (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.val();
+    function startRoomPolling(code) {
+      if (state.pollTimer) clearInterval(state.pollTimer);
 
-        // Opponent joined
-        if (state.isHost && data.guestName && !state.opponentOnline) {
-          state.opponentName = data.guestName;
-          state.opponentOnline = true;
-          $('roomStatusText').innerHTML = `<span class="status-dot online"></span><span>Playing against ${state.opponentName}</span>`;
-          sfx.play('check');
-          showToast(`${state.opponentName} joined!`);
-          renderBoard();
-        }
+      const pollOnce = async () => {
+        if (!state.roomCode || state.isPolling) return;
+        state.isPolling = true;
+        try {
+          const data = await rtdbFetch(`chess_rooms/${code}`, { method: 'GET' }, 5000);
+          if (!data || state.roomCode !== code) return;
 
-        // Opponent disconnected/left
-        if (data.status === 'abandoned' && !state.gameOver) {
-          state.opponentOnline = false;
-          triggerGameOver('You Win!', `${state.opponentName} left the match`, state.myColor);
-          return;
-        }
-
-        // Incoming Draw Offer
-        if (data.drawOfferFrom && data.drawOfferFrom !== state.myColor && !state.gameOver) {
-          $('drawOfferBanner').classList.add('open');
-        } else {
-          $('drawOfferBanner').classList.remove('open');
-        }
-
-        // Rematch handling
-        if (data.status === 'rematch' && data.version > state.lastAppliedVersion) {
-          state.lastAppliedVersion = data.version;
-          const newMyColor = state.isHost ? data.hostColor : data.guestColor;
-          resetBoardState(data.timeControl, newMyColor);
-          showToast('Rematch started — sides swapped!');
-          return;
-        }
-
-        // Apply remote move
-        if (data.version && data.version > state.lastAppliedVersion) {
-          state.lastAppliedVersion = data.version;
-          if (data.clocks) {
-            state.clocks = { w: Number(data.clocks.w), b: Number(data.clocks.b) };
+          // Opponent joined
+          if (state.isHost && data.guestName && !state.opponentOnline) {
+            state.opponentName = data.guestName;
+            state.opponentOnline = true;
+            $('roomStatusText').innerHTML = `<span class="status-dot online"></span><span>Playing against ${state.opponentName}</span>`;
+            sfx.play('check');
+            showToast(`${state.opponentName} joined!`);
+            renderBoard();
           }
-          if (data.lastMove && data.fen !== state.chess.fen()) {
-            executeMove(data.lastMove, true);
-          }
-        }
 
-        // Remote game over
-        if (data.status === 'finished' && !state.gameOver && data.resultTitle) {
-          triggerGameOver(data.resultTitle, data.resultReason || '');
+          // Opponent left
+          if (data.status === 'abandoned' && !state.gameOver) {
+            state.opponentOnline = false;
+            triggerGameOver('You Win!', `${state.opponentName} left the match`, state.myColor);
+            return;
+          }
+
+          // Incoming Draw Offer
+          if (data.drawOfferFrom && data.drawOfferFrom !== state.myColor && !state.gameOver) {
+            $('drawOfferBanner').classList.add('open');
+          } else {
+            $('drawOfferBanner').classList.remove('open');
+          }
+
+          // Rematch handling
+          if (data.status === 'rematch' && data.version > state.lastAppliedVersion) {
+            state.lastAppliedVersion = data.version;
+            const newMyColor = state.isHost ? data.hostColor : data.guestColor;
+            resetBoardState(data.timeControl, newMyColor);
+            showToast('Rematch started — sides swapped!');
+            return;
+          }
+
+          // Apply remote move
+          if (data.version && data.version > state.lastAppliedVersion) {
+            state.lastAppliedVersion = data.version;
+            if (data.clocks) {
+              state.clocks = { w: Number(data.clocks.w), b: Number(data.clocks.b) };
+            }
+            if (data.lastMove && data.fen !== state.chess.fen()) {
+              executeMove(data.lastMove, true);
+            }
+          }
+
+          // Remote game over
+          if (data.status === 'finished' && !state.gameOver && data.resultTitle) {
+            triggerGameOver(data.resultTitle, data.resultReason || '');
+          }
+        } catch (err) {
+          // Silent retry on transient poll hiccup
+          console.warn('Poll warning:', err.message);
+        } finally {
+          state.isPolling = false;
         }
-      });
+      };
+
+      state.pollTimer = setInterval(pollOnce, 900);
     }
 
     async function pushOnlineMove(move) {
-      if (!state.roomRef) return;
+      if (!state.roomCode) return;
       state.lastAppliedVersion += 1;
       const isOver = state.chess.game_over();
       const movePayload = { from: move.from, to: move.to };
@@ -1778,7 +1933,7 @@
         version: state.lastAppliedVersion,
         clocks: { w: Math.round(state.clocks.w), b: Math.round(state.clocks.b) },
         drawOfferFrom: '',
-        updatedAt: serverTimestamp()
+        updatedAt: Date.now()
       };
 
       if (isOver) {
@@ -1794,9 +1949,12 @@
       }
 
       try {
-        await update(state.roomRef, payload);
-      } catch (e) {
-        console.error('Move sync error:', e);
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        }, 6000);
+      } catch (err) {
+        setServerStatus('offline', 'Sync Warning', `Move sync delayed: ${err.message}`);
       }
     }
 
@@ -1810,11 +1968,13 @@
       updatePlayerBars();
     });
 
+    $('btnPingServer').addEventListener('click', checkServerHealth);
+
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.mode;
         if (mode === state.mode) return;
-        if (state.roomCode) cleanupRoomListener();
+        if (state.roomCode) cleanupRoomPolling();
 
         document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
@@ -1854,12 +2014,16 @@
     });
 
     $('btnLeaveRoom').addEventListener('click', async () => {
-      if (state.roomRef) {
-        update(state.roomRef, { status: 'abandoned' }).catch(() => {});
-      }
+      const code = state.roomCode;
+      cleanupRoomPolling();
       history.replaceState(null, '', window.location.pathname);
-      cleanupRoomListener();
       resetBoardState(Number($('timeControlSelect').value), 'w');
+      if (code) {
+        rtdbFetch(`chess_rooms/${code}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'abandoned' })
+        }).catch(() => {});
+      }
     });
 
     $('btnStartBot').addEventListener('click', () => {
@@ -1885,8 +2049,11 @@
     });
 
     $('btnOfferDraw').addEventListener('click', async () => {
-      if (state.mode === 'online' && state.roomRef) {
-        await update(state.roomRef, { drawOfferFrom: state.myColor });
+      if (state.mode === 'online' && state.roomCode) {
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ drawOfferFrom: state.myColor })
+        });
         showToast('Draw offer sent');
       } else if (state.mode === 'local') {
         triggerGameOver('Draw!', 'Agreed by both players');
@@ -1898,20 +2065,26 @@
     $('btnAcceptDraw').addEventListener('click', async () => {
       $('drawOfferBanner').classList.remove('open');
       triggerGameOver('Draw!', 'By mutual agreement');
-      if (state.mode === 'online' && state.roomRef) {
-        await update(state.roomRef, {
-          status: 'finished',
-          drawOfferFrom: '',
-          resultTitle: 'Draw!',
-          resultReason: 'By mutual agreement'
+      if (state.mode === 'online' && state.roomCode) {
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'finished',
+            drawOfferFrom: '',
+            resultTitle: 'Draw!',
+            resultReason: 'By mutual agreement'
+          })
         });
       }
     });
 
     $('btnDeclineDraw').addEventListener('click', async () => {
       $('drawOfferBanner').classList.remove('open');
-      if (state.mode === 'online' && state.roomRef) {
-        await update(state.roomRef, { drawOfferFrom: '' });
+      if (state.mode === 'online' && state.roomCode) {
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ drawOfferFrom: '' })
+        });
       }
     });
 
@@ -1921,17 +2094,20 @@
       const winner = loserColor === 'w' ? 'Black' : 'White';
       triggerGameOver(`${winner} Wins!`, 'By resignation', loserColor === 'w' ? 'b' : 'w');
 
-      if (state.mode === 'online' && state.roomRef) {
-        await update(state.roomRef, {
-          status: 'finished',
-          resultTitle: `${winner} Wins!`,
-          resultReason: 'By resignation'
+      if (state.mode === 'online' && state.roomCode) {
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'finished',
+            resultTitle: `${winner} Wins!`,
+            resultReason: 'By resignation'
+          })
         });
       }
     });
 
     $('btnRematch').addEventListener('click', async () => {
-      if (state.mode === 'online' && state.roomRef) {
+      if (state.mode === 'online' && state.roomCode) {
         const newHostColor = state.myColor === 'w' ? (state.isHost ? 'b' : 'w') : (state.isHost ? 'w' : 'b');
         const newGuestColor = newHostColor === 'w' ? 'b' : 'w';
         const nextVer = state.lastAppliedVersion + 1;
@@ -1940,18 +2116,21 @@
         const newMyColor = state.isHost ? newHostColor : newGuestColor;
         resetBoardState(state.timeControl, newMyColor);
 
-        await update(state.roomRef, {
-          status: 'rematch',
-          hostColor: newHostColor,
-          guestColor: newGuestColor,
-          fen: state.chess.fen(),
-          lastMove: null,
-          version: nextVer,
-          clocks: { w: state.timeControl, b: state.timeControl },
-          drawOfferFrom: '',
-          resultTitle: '',
-          resultReason: '',
-          updatedAt: serverTimestamp()
+        await rtdbFetch(`chess_rooms/${state.roomCode}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'rematch',
+            hostColor: newHostColor,
+            guestColor: newGuestColor,
+            fen: state.chess.fen(),
+            lastMove: null,
+            version: nextVer,
+            clocks: { w: state.timeControl, b: state.timeControl },
+            drawOfferFrom: '',
+            resultTitle: '',
+            resultReason: '',
+            updatedAt: Date.now()
+          })
         });
         showToast('Rematch started — sides swapped!');
       } else if (state.mode === 'bot') {
@@ -1967,10 +2146,24 @@
       $('gameOverModal').classList.remove('open');
     });
 
+    // Notify opponent if tab is closed mid-game
+    window.addEventListener('beforeunload', () => {
+      if (state.roomCode && !state.gameOver) {
+        const url = `${RTDB_BASE_URL}/chess_rooms/${state.roomCode}.json`;
+        fetch(url, {
+          method: 'PATCH',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'abandoned' })
+        }).catch(() => {});
+      }
+    });
+
     // =========================================================================
-    // INITIALIZE & AUTO-JOIN VIA URL HASH (#room=CODE)
+    // INITIALIZE, HEALTH CHECK & AUTO-JOIN VIA URL HASH (#room=CODE)
     // =========================================================================
     resetBoardState(600, 'w');
+    checkServerHealth();
 
     const hashMatch = window.location.hash.match(/room=([A-Za-z0-9]+)/i);
     if (hashMatch) {
